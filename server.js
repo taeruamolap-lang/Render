@@ -25,27 +25,59 @@ http.createServer(async (req, res) => {
   }
 
   try {
-    const url = new URL(req.url, TARGET_BASE);
-    const targetUrl = TARGET_BASE + url.pathname + url.search;
+    const targetUrl = TARGET_BASE + req.url;
 
     const headers = {};
+
     for (const [k, v] of Object.entries(req.headers)) {
       if (STRIP_HEADERS.has(k.toLowerCase())) continue;
       headers[k] = v;
     }
 
+    const hasBody = req.method !== "GET" && req.method !== "HEAD";
+
     const response = await fetch(targetUrl, {
       method: req.method,
       headers,
-      body: req.method === "GET" || req.method === "HEAD" ? undefined : req,
+      body: hasBody ? req : undefined,
     });
 
-    res.writeHead(response.status, Object.fromEntries(response.headers));
-    response.body.pipe(res);
+    // جلوگیری از ERR_HTTP_HEADERS_SENT
+    if (!res.headersSent) {
+      res.writeHead(response.status, Object.fromEntries(response.headers));
+    }
+
+    // جلوگیری از null body crash
+    if (!response.body) {
+      return res.end();
+    }
+
+    const reader = response.body.getReader();
+
+    const pump = async () => {
+      try {
+        const { done, value } = await reader.read();
+
+        if (done) return res.end();
+
+        res.write(value);
+        pump();
+
+      } catch (e) {
+        if (!res.headersSent) res.writeHead(502);
+        res.end("Stream error");
+      }
+    };
+
+    pump();
 
   } catch (err) {
-    console.error(err);
-    res.writeHead(502);
+    console.error("relay error:", err);
+
+    if (!res.headersSent) {
+      res.writeHead(502);
+    }
+
     res.end("Bad Gateway: Tunnel Failed");
   }
 }).listen(process.env.PORT || 10000);
